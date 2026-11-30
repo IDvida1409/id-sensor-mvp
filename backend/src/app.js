@@ -3766,6 +3766,7 @@ addRoute('GET', '/devices', async ({ res }) => {
 });
 
 require('./qrDemoRoutes').register({ addRoute, getDb, getDeviceByScannedCode, getDeviceById, buildDeviceCard, ok, fail, html, requestPublicBase });
+require('./spatialArRoutes').register({ addRoute, getDb, getDeviceById, getCard: buildDeviceCardWithTelemetry, ok, fail, html, requestPublicBase, requirePanelMaster, advance: advanceSimulationIfNeeded });
 
 addRoute('GET', '/a/:codigo', async ({ params, req, res }) => {
   const code = extractScannedCode(params.codigo);

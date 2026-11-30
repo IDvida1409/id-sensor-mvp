@@ -1,13 +1,15 @@
 const QRCode = require('qrcode');
 const mark = require('./qrMarkDots.json');
-function renderLabel(url, mac = '') {
+function renderLabel(url, mac = '', options = {}) {
   const qr = QRCode.create(url, { errorCorrectionLevel: 'H' });
   const n = qr.modules.size, margin = 4, full = n + margin * 2;
   const finders = [[0, 0], [n - 7, 0], [0, n - 7]];
-  const scale = n * .44 / mark.width;
+  const scale = n * (options.markFraction || .44) / mark.width;
   const left = (full - mark.width * scale) / 2, top = (full - mark.height * scale) / 2;
   const blueRadius = mark.radius * scale;
-  const blue = mark.dots.map(([x,y]) => [left + x * scale, top + y * scale]);
+  const reserved = [];
+  if (options.protectPatterns) for (let y=0;y<n;y++) for (let x=0;x<n;x++) if(qr.modules.isReserved(y,x)) reserved.push([x+margin+.5,y+margin+.5]);
+  const blue = mark.dots.map(([x,y]) => [left + x * scale, top + y * scale]).filter(([x,y]) => !reserved.some(([rx,ry]) => Math.abs(x-rx)<.5+blueRadius && Math.abs(y-ry)<.5+blueRadius));
   const blackRadius = .40, separation = blackRadius + blueRadius + .10;
   let dots = '';
   // Both colors are whole vector dots: no bitmap overlay, clipping, or white plate.
@@ -15,6 +17,7 @@ function renderLabel(url, mac = '') {
     if (finders.some(([fx,fy]) => x >= fx && x < fx + 7 && y >= fy && y < fy + 7)) continue;
     if (!qr.modules.get(y,x)) continue;
     const cx = x + margin + .5, cy = y + margin + .5;
+    if (options.protectPatterns && qr.modules.isReserved(y,x)) { dots += `<rect x="${x+margin}" y="${y+margin}" width="1" height="1" fill="#080808"/>`; continue; }
     if (blue.some(([bx,by]) => (bx-cx)**2 + (by-cy)**2 < separation**2)) continue;
     dots += `<circle cx="${cx}" cy="${cy}" r="${blackRadius}" fill="#080808"/>`;
   }

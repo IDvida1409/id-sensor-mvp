@@ -1,0 +1,80 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
+const spatial=require('../../../painel-original/ar/spatial-math');
+test('Registration recovers saved points across independent translated and rotated XR sessions',()=>{
+  const first=spatial.register([[2,1,3],[2.3,1,3],[2,1,3.2]]);
+  const second=spatial.register([[-4,.8,5],[-4,.8,4.7],[-3.8,.8,5]]);
+  const saved=[1.2,.9,-2.4],world1=spatial.toWorld(first,saved),world2=spatial.toWorld(second,saved);
+  for(const [ref,world]of [[first,world1],[second,world2]])spatial.toLocal(ref,world).forEach((n,i)=>assert(Math.abs(n-saved[i])<1e-10));
+  assert.notDeepEqual(world1,world2);
+  for(const points of [[[0,0,0],[.1,0,0],[0,0,.2]],[[0,0,0],[.3,.2,0],[0,0,.2]],[[0,0,0],[.3,0,0],[0,0,-.2]],[[0,0,0],[.3,0,0],[.2,0,.2]]])assert.throws(()=>spatial.register(points));
+});
+test('Tracking loss, emulated position, backgrounding and missing anchor require explicit recalibration',()=>{
+  const gate=new spatial.TrackingGate();assert.equal(gate.update({hasPose:true}),false);
+  for(const lost of [{hasPose:false},{hasPose:true,emulated:true},{hasPose:true,visible:false},{hasPose:true,anchorTracked:false}]){gate.calibrate();assert.equal(gate.update({hasPose:true}),true);assert.equal(gate.update(lost),false);assert.equal(gate.update({hasPose:true}),false);}
+});
+const directory=path.resolve(__dirname,'../../../.tmp/ar-tests-'+Date.now());fs.mkdirSync(directory,{recursive:true});
+Object.assign(process.env,{DATABASE_URL:'',DATABASE_PATH:path.join(directory,'ar.db'),AUTO_SEED_DEMO_DATA:'false',MQTT_BRIDGE_ENABLED:'false',EXPO_PUSH_ENABLED:'false',EMAIL_ENABLED:'false'});
+test('Independent spatial module persists maps, secures writes, serves one QR, and uses panel readings',{timeout:90000},async()=>{
+  const {initDb,getDb}=require('../db/database');initDb();require('../db/seed').seedDatabase();
+  const {app}=require('../app'),server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base='http://127.0.0.1:'+server.address().port;let browser,token;
+  async function request(url,body,method='POST',authorized=true){const response=await fetch(base+url,{method:body?method:'GET',headers:{'Content-Type':'application/json',...(authorized&&token?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});return{status:response.status,body:await response.json()};}
+  try{
+    assert.equal((await request('/api/ar/environments',{name:'Sala'},'POST',false)).status,403);
+    const login=await request('/api/auth/login',{username:'idvida.master',password:'idvida816'});token=login.body.data.token;assert(token);
+    const created=await request('/api/ar/environments',{name:'Farmácia de testes',unit:'Hospital de demonstração',sector:'Farmácia',description:'Teste automatizado, sem mapeamento físico.'});assert.equal(created.status,201);let env=created.body.data;
+    const sensors=(await request('/api/ar/devices')).body.data;assert(sensors.length>=3);
+    const anchors=sensors.slice(0,3).map((d,i)=>({id:'anchor-'+i,deviceId:d.id,position:[i*.8,1,-2],orientation:[0,0,0,1],displayOffset:[0,.15,.15]}));
+    const payload={revision:env.revision,referenceId:env.reference.id,calibration:{method:env.reference.method,ab:.3,ac:.2,orthogonality:0,heightError:0},anchors};
+    const endpoint='/api/ar/environments/'+env.id;
+    assert.equal((await request(endpoint+'/mapping',payload,'PUT',false)).status,403);
+    assert.equal((await request(endpoint+'/mapping',{...payload,referenceId:'other'},'PUT')).status,400);
+    assert.equal((await request(endpoint+'/mapping',{...payload,calibration:{...payload.calibration,ab:1}},'PUT')).status,400);
+    assert.equal((await request(endpoint+'/mapping',{...payload,anchors:[...anchors,anchors[0]]},'PUT')).status,400);
+    assert.equal((await request(endpoint+'/mapping',{...payload,anchors:[{...anchors[0],position:[NaN,0,0]}]},'PUT')).status,400);
+    const saved=await request(endpoint+'/mapping',payload,'PUT');assert.equal(saved.status,200);env=saved.body.data;assert.equal(env.anchors.length,3);assert.equal(env.revision,2);
+    assert.equal((await request(endpoint+'/mapping',payload,'PUT')).status,409);
+    const reread=(await request(endpoint)).body.data;assert.deepEqual(reread.anchors,env.anchors);assert(reread.mappedAt);
+    // A fresh service read recovers reference-relative coordinates, never a temporary XR reference space.
+    const {DatabaseSync}=require('node:sqlite'),secondDb=new DatabaseSync(path.join(directory,'ar.db'));
+    assert.deepEqual(require('../services/spatialAr').read(secondDb,env.id).anchors,env.anchors);secondDb.close();
+    const data=(await request(endpoint+'/readings')).body.data,panel=(await request('/devices')).body.data;
+    assert.equal(data.devices.length,3);for(const d of data.devices){assert(d.available);const a=env.anchors.find(a=>a.id===d.anchorId),c=panel.find(c=>c.backendId===a.deviceId);assert.equal(d.temperature,c.temp);assert.equal(d.humidity,c.hum1);assert.equal(d.sensorId,c.sensor.mac);assert.equal(d.demonstration,true);}
+    const demo=require('../services/qrDemo'),a=env.anchors[0];demo.save(getDb(),a.deviceId,{sensor:demo.catalog[0],stabilizing:false});
+    const changed=(await request(endpoint+'/readings')).body.data.devices.find(d=>d.anchorId===a.id);assert.equal(changed.available,false);assert.match(changed.reason,/Sensor alterado/);getDb().prepare('DELETE FROM qr_demo_replacements WHERE device_id = ?').run(a.deviceId);
+    assert.equal((await fetch(base+endpoint+'/label.svg')).status,400,'Nunca exportar uma etiqueta que aponta para loopback.');
+    const publicHeaders={'x-forwarded-proto':'https','x-forwarded-host':'id-sensor-mvp.onrender.com'};
+    const svgResponse=await fetch(base+endpoint+'/label.svg',{headers:publicHeaders}),svg=await svgResponse.text();assert(svg.includes('width="400mm"'));assert(svg.includes('height="260mm"'));assert(svg.includes('300 mm'));assert(svg.includes('200 mm'));assert(!svg.includes('<image'));
+    for(const file of ['/ar','/ar/ar.css','/ar/admin.js','/ar/experience.js','/ar/spatial-math.js','/ar/vendor/three.module.js','/ar/vendor/three.core.js','/ar/ambiente/'+env.id])assert.equal((await fetch(base+file)).status,200,file);
+    const playwright=require('playwright');browser=await playwright.chromium.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});const context=await browser.newContext({viewport:{width:390,height:900},extraHTTPHeaders:publicHeaders});const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.addInitScript(({token})=>localStorage.setItem('idsensor.panel.session.v2',JSON.stringify({token,role:'master'})),{token});
+    await page.goto(base+'/ar');await page.getByRole('heading',{name:'Farmácia de testes',exact:true}).waitFor();assert.equal(await page.locator('.environment').count(),1);
+    await page.getByRole('button',{name:'Gerar QR Code'}).click();await page.locator('#label-image').evaluate(img=>img.decode());assert(await page.locator('#label-dialog').evaluate(d=>d.matches(':modal')));
+    const output=path.resolve(__dirname,'../../../output/webar');fs.mkdirSync(output,{recursive:true});
+    await page.screenshot({path:path.join(output,'etiqueta-ambiente.png'),fullPage:true});
+    // Decode the actual rasterized QR from the single physical room label.
+    const pixels=await page.locator('#label-image').evaluate(img=>{const c=document.createElement('canvas');c.width=1200;c.height=780;const x=c.getContext('2d');x.drawImage(img,0,0,1200,780);return Array.from(x.getImageData(330,120,540,540).data);});
+    fs.writeFileSync(path.join(output,'qr-crop.png'),require('pngjs').PNG.sync.write({width:540,height:540,data:Buffer.from(pixels)}));
+    const decoded=require('jsqr')(new Uint8ClampedArray(pixels),540,540);assert.equal(decoded?.data,'https://id-sensor-mvp.onrender.com/ar/ambiente/'+env.id);
+    for(let i=0;i<6;i++){
+      const url='https://id-sensor-mvp.onrender.com/ar/ambiente/'+require('node:crypto').randomUUID();
+      const artwork=require('../spatialArRoutes').label(env,url);
+      const raster=await page.evaluate(async svg=>{const blob=new Blob([svg],{type:'image/svg+xml'}),url=URL.createObjectURL(blob),img=new Image();img.src=url;await img.decode();const c=document.createElement('canvas');c.width=1200;c.height=780;const ctx=c.getContext('2d');ctx.drawImage(img,0,0,1200,780);const data=Array.from(ctx.getImageData(330,120,540,540).data);URL.revokeObjectURL(url);return data;},artwork);
+      assert.equal(require('jsqr')(new Uint8ClampedArray(raster),540,540)?.data,url,'A etiqueta deve ler também a URL pública com diferentes IDs de ambiente.');
+    }
+    const downloadPromise=page.waitForEvent('download');await page.locator('#download-label').click();const download=await downloadPromise;await download.saveAs(path.join(output,'etiqueta-teste.png'));assert.equal(download.suggestedFilename(),'IDvida-AR-'+env.id+'.png');
+    await page.locator('#label-dialog [data-close]').click();
+    await page.screenshot({path:path.join(output,'administracao-celular.png'),fullPage:true});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.goto(base+'/ar/ambiente/'+env.id);await page.waitForFunction(()=>!document.getElementById('compatibility').textContent.includes('Verificando'));assert(await page.locator('#start').isDisabled());assert.match(await page.locator('#compatibility').textContent(),/indisponível/);assert.equal(await page.locator('#xr-canvas').count(),0);
+    await page.screenshot({path:path.join(output,'compatibilidade-desktop.png'),fullPage:true});
+    // Test denial only; this is not a simulated camera or evidence of physical tracking.
+    await page.addInitScript(()=>Object.defineProperty(navigator,'xr',{configurable:true,value:{isSessionSupported:async()=>true,requestSession:async()=>{throw new DOMException('Denied','NotAllowedError');}}}));
+    await page.reload();await page.locator('#start:enabled').waitFor();await page.locator('#start').click();await page.locator('#intro-error:not([hidden])').waitFor();assert.match(await page.locator('#intro-error').textContent(),/não foi autorizada/);assert.equal(await page.locator('#xr-canvas').count(),0);
+    assert.deepEqual(errors,[]);
+    await page.setViewportSize({width:1280,height:900});await page.goto(base+'/ar');await page.getByRole('heading',{name:'Farmácia de testes',exact:true}).waitFor();await page.screenshot({path:path.join(output,'administracao-desktop.png'),fullPage:true});
+    assert.equal((await request(endpoint,{revision:2,name:'Sala editada',unit:'Hospital',sector:'Farmácia',description:'Atualização'},'PATCH')).body.data.revision,3);
+    assert.equal((await request(endpoint,{},'DELETE',false)).status,403);assert.equal((await request(endpoint,{},'DELETE')).status,200);assert.equal((await request(endpoint)).status,404);
+    fs.writeFileSync(path.join(output,'testes.json'),JSON.stringify({automated:'passed',physicalValidation:'pending',equipmentFixtures:3,qr:'decoded',persistentMapping:true,independentSessionTransforms:true,worldTrackingOnHardware:'not tested',browserErrors:errors},null,2));
+  }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
+});
