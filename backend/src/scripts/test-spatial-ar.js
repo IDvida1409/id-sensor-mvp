@@ -1,5 +1,13 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const spatial=require('../../../painel-original/ar/spatial-math');
+test('Cross-platform SLAM adapter accepts actual NORMAL poses and rejects limited or invalid tracking',async()=>{
+  const runtime=await import(require('node:url').pathToFileURL(path.resolve(__dirname,'../../../painel-original/ar/slam-runtime.js')).href),THREE=require('three');
+  const nav={userAgent:'iPhone',mediaDevices:{getUserMedia(){}}};assert.equal(runtime.mobileCameraAvailable(nav,true),true);assert.equal(runtime.mobileCameraAvailable({...nav,userAgent:'Android'},true),true);assert.equal(runtime.mobileCameraAvailable(nav,false),false);
+  const position={x:1,y:1.5,z:2},rotation={x:0,y:0,z:0,w:1},intrinsics=new Float32Array(new THREE.PerspectiveCamera().projectionMatrix.elements),reality={position,rotation,intrinsics,trackingStatus:'NORMAL'};
+  const hit={type:'FEATURE_POINT',position:{x:1,y:0,z:1},rotation,distance:2};
+  const valid=runtime.trackingFrame(THREE,reality,[hit]);assert.deepEqual(valid.getViewerPose().transform.position,position);assert.equal(valid.getHitTestResults().length,1);assert.equal(valid.getHitTestResults()[0].getPose().transform.matrix[13],0);
+  for(const invalid of [{...reality,trackingStatus:'LIMITED'},{...reality,position:{x:NaN,y:0,z:0}},{...reality,intrinsics:[]},undefined]){const frame=runtime.trackingFrame(THREE,invalid,[hit]);assert.equal(frame.getViewerPose(),null);assert.deepEqual(frame.getHitTestResults(),[]);}
+});
 test('Registration recovers saved points across independent translated and rotated XR sessions',()=>{
   const first=spatial.register([[2,1,3],[2.3,1,3],[2,1,3.2]]);
   const second=spatial.register([[-4,.8,5],[-4,.8,4.7],[-3.8,.8,5]]);
@@ -14,7 +22,7 @@ test('Tracking loss, emulated position, backgrounding and missing anchor require
 });
 const directory=path.resolve(__dirname,'../../../.tmp/ar-tests-'+Date.now());fs.mkdirSync(directory,{recursive:true});
 Object.assign(process.env,{DATABASE_URL:'',DATABASE_PATH:path.join(directory,'ar.db'),AUTO_SEED_DEMO_DATA:'false',MQTT_BRIDGE_ENABLED:'false',EXPO_PUSH_ENABLED:'false',EMAIL_ENABLED:'false'});
-test('Independent spatial module persists maps without login, serves one QR, and uses panel readings',{timeout:90000},async()=>{
+test('Independent spatial module persists maps without login, serves one QR, and uses panel readings',{timeout:150000},async()=>{
   const {initDb,getDb}=require('../db/database');initDb();require('../db/seed').seedDatabase();
   const {app}=require('../app'),server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const base='http://127.0.0.1:'+server.address().port;let browser,cookie='';
@@ -47,7 +55,7 @@ test('Independent spatial module persists maps without login, serves one QR, and
     assert.equal((await fetch(base+endpoint+'/label.svg')).status,400,'Nunca exportar uma etiqueta que aponta para loopback.');
     const publicHeaders={'x-forwarded-proto':'https','x-forwarded-host':'id-sensor-mvp.onrender.com'};
     const svgResponse=await fetch(base+endpoint+'/label.svg',{headers:publicHeaders}),svg=await svgResponse.text();assert(svg.includes('width="400mm"'));assert(svg.includes('height="260mm"'));assert(svg.includes('300 mm'));assert(svg.includes('200 mm'));assert(!svg.includes('<image'));
-    for(const file of ['/ar','/ar/ar.css','/ar/admin.js','/ar/experience.js','/ar/spatial-math.js','/ar/vendor/three.module.js','/ar/vendor/three.core.js','/ar/ambiente/'+env.id])assert.equal((await fetch(base+file)).status,200,file);
+    for(const file of ['/ar','/ar/ar.css','/ar/admin.js','/ar/experience.js','/ar/slam-runtime.js','/ar/spatial-math.js','/ar/vendor/three.module.js','/ar/vendor/three.core.js','/ar/engine/xr.js','/ar/engine/xr-slam.js','/ar/engine/LICENSE','/ar/engine/resources/powered-by.svg','/ar/ambiente/'+env.id])assert.equal((await fetch(base+file)).status,200,file);
     const playwright=require('playwright');browser=await playwright.chromium.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});const context=await browser.newContext({viewport:{width:390,height:900},extraHTTPHeaders:publicHeaders});const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await context.addCookies([{name:'idvida_ar_owner',value:cookie.split('=')[1],domain:'127.0.0.1',path:'/api/ar',httpOnly:true,sameSite:'Strict',secure:false}]);
     await page.goto(base+'/ar');await page.getByRole('heading',{name:'Farmácia de testes',exact:true}).waitFor();assert.equal(await page.locator('.environment').count(),1);assert.equal(await page.locator('#login-form').count(),0);assert.equal(await page.evaluate(()=>localStorage.getItem('idsensor.panel.session.v2')),null);
@@ -74,6 +82,15 @@ test('Independent spatial module persists maps without login, serves one QR, and
     await page.addInitScript(()=>Object.defineProperty(navigator,'xr',{configurable:true,value:{isSessionSupported:async()=>true,requestSession:async()=>{throw new DOMException('Denied','NotAllowedError');}}}));
     await page.reload();await page.locator('#start:enabled').waitFor();await page.locator('#start').click();await page.locator('#intro-error:not([hidden])').waitFor();assert.match(await page.locator('#intro-error').textContent(),/não foi autorizada/);assert.equal(await page.locator('#xr-canvas').count(),0);
     assert.deepEqual(errors,[]);
+    const mobile=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',extraHTTPHeaders:publicHeaders});
+    await mobile.addCookies([{name:'idvida_ar_owner',value:cookie.split('=')[1],domain:'127.0.0.1',path:'/api/ar',httpOnly:true,sameSite:'Strict',secure:false}]);
+    const phone=await mobile.newPage();await phone.addInitScript(()=>{Object.defineProperty(navigator,'xr',{configurable:true,value:undefined});Object.defineProperty(DeviceOrientationEvent,'requestPermission',{configurable:true,value:async()=>'denied'});});
+    await phone.goto(base+'/ar/ambiente/'+env.id+'?mode=map');await phone.locator('#start:enabled').waitFor();assert.match(await phone.locator('#compatibility').textContent(),/iPhone e Android/);
+    await phone.locator('#start').click();await phone.locator('#intro-error:not([hidden])').waitFor();assert.match(await phone.locator('#intro-error').textContent(),/movimento não foi autorizado/);assert.equal(await phone.locator('#xr-canvas').count(),0);
+    // Load and compile the official SLAM engine in the real browser. This is not a hardware tracking test.
+    const engine=await phone.evaluate(async()=>{globalThis.THREE=await import('/ar/vendor/three.module.js');const {loadEngine}=await import('/ar/slam-runtime.js');const xr=await loadEngine();await xr.loadChunk('slam');await xr.initialize();return{controller:typeof xr.XrController.hitTest,tracking:typeof xr.XrController.pipelineModule,initialized:xr.isInitialized()};});
+    assert.equal(engine.controller,'function');assert.equal(engine.tracking,'function');assert.equal(engine.initialized,true);
+    await phone.screenshot({path:path.join(output,'iphone-permissao.png'),fullPage:true});await mobile.close();
     await page.setViewportSize({width:1280,height:900});await page.goto(base+'/ar');await page.getByRole('heading',{name:'Farmácia de testes',exact:true}).waitFor();await page.screenshot({path:path.join(output,'administracao-desktop.png'),fullPage:true});
     assert.equal((await request(endpoint,{revision:2,name:'Sala editada',unit:'Hospital',sector:'Farmácia',description:'Atualização'},'PATCH')).body.data.revision,3);
     assert.equal((await request(endpoint,{},'DELETE')).status,200);assert.equal((await request(endpoint)).status,404);

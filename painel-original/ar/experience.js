@@ -1,10 +1,11 @@
 import * as THREE from '/ar/vendor/three.module.js';
+import {mobileCameraAvailable,requestMotionPermission,runWorldTracking} from '/ar/slam-runtime.js';
 const $=id=>document.getElementById(id),spatial=globalThis.IDSpatial;
 const environmentId=decodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
 const mapping=new URLSearchParams(location.search).get('mode')==='map';
 const gate=new spatial.TrackingGate();
 let environment,devices=[],readings=new Map(),draft=[],session,renderer,scene,camera,space,hitSource,reticle,room,reference,points=[],latestHit=null,stableHits=[],quality=null,anchor=null,anchorOffset=null,referenceCandidate=null,pollTimer=null,requestInFlight=false,lastPoll=0,selected=null,saving=false,lost=false,ended=false;
-let panels=new Map(),lastPose=null,poseReady=false,stableSince=0,anchorPending=false,anchorAttempted=false,calibrationEpoch=0;
+let panels=new Map(),lastPose=null,poseReady=false,stableSince=0,anchorPending=false,anchorAttempted=false,calibrationEpoch=0,nativeAvailable=false,startEpoch=0;
 const raycaster=new THREE.Raycaster(),tempMatrix=new THREE.Matrix4(),up=new THREE.Vector3(0,1,0);
 const COLORS={normal:'#219b65',atencao:'#c58a14',critico:'#c8413d',offline:'#778494',manutencao:'#778494'};
 function sessionToken(){try{return JSON.parse(localStorage.getItem('idsensor.panel.session.v2')||'null')?.token||'';}catch{return'';}}
@@ -76,6 +77,10 @@ async function poll(){if(requestInFlight||!session||ended)return;clearTimeout(po
 function selectPanel(inputSource,frame){
   if(mapping||!gate.calibrated||!room.visible||!inputSource)return;const pose=frame.getPose(inputSource.targetRaySpace,space);if(!pose)return;
   tempMatrix.fromArray(pose.transform.matrix);raycaster.ray.origin.setFromMatrixPosition(tempMatrix);raycaster.ray.direction.set(0,0,-1).transformDirection(tempMatrix);
+  selectRay();
+}
+function selectRay(){
+  if(mapping||!gate.calibrated||!room?.visible)return;scene.updateMatrixWorld(true);
   const hits=raycaster.intersectObjects([...panels.values()].map(p=>p.mesh).filter(m=>m.visible),false);if(!hits.length)return;
   selected=selected===hits[0].object.userData.anchorId?null:hits[0].object.userData.anchorId;$('detail-controls').hidden=!selected;$('certificate').hidden=$('detail-tab').value!=='certificate'||!selected;redraw();
 }
@@ -127,7 +132,7 @@ function frameLoop(time,frame){
   const pose=frame.getViewerPose(space),wasCalibrated=gate.calibrated,reliable=!!pose&&!pose.emulatedPosition&&session.visibilityState==='visible';
   gate.update({hasPose:!!pose,emulated:!!pose?.emulatedPosition,visible:session.visibilityState==='visible'});
   poseReady=reliable;lastPose=pose;
-  if(!reliable){if(wasCalibrated||points.length)invalidate('Rastreamento perdido. Volte à etiqueta fixa e recalibre A, B e C.');room.visible=false;reticle.visible=false;$('xr-tracking').textContent='Sem posição espacial confiável.';$('capture-reference').disabled=true;$('add-equipment').disabled=true;renderer.render(scene,camera);return;}
+  if(!reliable){if(wasCalibrated||points.length)invalidate('Rastreamento perdido. Volte à etiqueta fixa e recalibre A, B e C.');room.visible=false;reticle.visible=false;$('xr-tracking').textContent='Sem posição espacial confiável.';$('capture-reference').disabled=true;$('add-equipment').disabled=true;if(session.provider!=='slam')renderer.render(scene,camera);return;}
   if(anchor&&gate.calibrated){const anchorPose=frame.getPose(anchor.anchorSpace,space);if(!anchorPose||!frame.trackedAnchors?.has(anchor)){invalidate('A referência espacial foi perdida. Recalibre a etiqueta.');}else{
     const current=new THREE.Matrix4().fromArray(anchorPose.transform.matrix);if(!anchorOffset)anchorOffset=current.clone().invert().multiply(room.matrix);room.matrix.copy(current.multiply(anchorOffset));
   }}
@@ -143,9 +148,14 @@ function frameLoop(time,frame){
   const fresh=Date.now()-lastPoll<30000;
   for(const [id,p]of panels){const d=readings.get(id);p.mesh.visible=mapping||!!d?.available&&fresh;}
   if(!mapping&&room.visible&&!fresh)$('xr-tracking').textContent='Sem dados recentes. Aguardando atualização do painel.';
-  renderer.render(scene,camera);
+  if(session.provider!=='slam')renderer.render(scene,camera);
 }
-async function start(){
+function setupSpatialScene(){
+  room=new THREE.Group();room.matrixAutoUpdate=false;room.visible=false;scene.add(room);
+  reticle=new THREE.Mesh(new THREE.RingGeometry(.012,.018,32).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:'#d5a233',side:THREE.DoubleSide}));reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
+}
+async function startWebXR(){
+  startEpoch++;
   $('start').disabled=true;notice('');let pending;
   try{
     if(!isSecureContext)throw Error('Abra este ambiente por HTTPS.');
@@ -154,20 +164,39 @@ async function start(){
     session.addEventListener('end',cleanup,{once:true});session.addEventListener('visibilitychange',()=>{if(session?.visibilityState!=='visible')invalidate('A sessão foi interrompida. Recalibre a etiqueta para continuar.');});
     $('xr-overlay').hidden=false;
     renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);renderer.domElement.id='xr-canvas';document.body.prepend(renderer.domElement);renderer.xr.enabled=true;renderer.xr.setReferenceSpaceType('local');
-    scene=new THREE.Scene();camera=new THREE.PerspectiveCamera();room=new THREE.Group();room.matrixAutoUpdate=false;room.visible=false;scene.add(room);
-    reticle=new THREE.Mesh(new THREE.RingGeometry(.012,.018,32).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:'#d5a233',side:THREE.DoubleSide}));reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
+    scene=new THREE.Scene();camera=new THREE.PerspectiveCamera();setupSpatialScene();
     await renderer.xr.setSession(session);space=renderer.xr.getReferenceSpace();space.addEventListener('reset',()=>invalidate('O sistema refez a referência espacial. Recalibre a etiqueta.'));
     const viewer=await session.requestReferenceSpace('viewer');hitSource=await session.requestHitTestSource({space:viewer});
     session.addEventListener('select',event=>selectPanel(event.inputSource,event.frame));
     $('xr-overlay').addEventListener('beforexrselect',event=>{if(event.target.closest('button,input,select,label,.hud'))event.preventDefault();});
     resumeCalibration();renderer.setAnimationLoop(frameLoop);clearTimeout(pollTimer);await poll();
-  }catch(e){if(pending){try{await pending.end();}catch{}}cleanup();notice(e.name==='NotAllowedError'?'A câmera ou a sessão de AR não foi autorizada. Permita o acesso e tente novamente.':e.name==='NotSupportedError'?'Este aparelho não oferece todos os recursos necessários: AR espacial, detecção de superfícies e controles na câmera. Use Chrome em um Android compatível com ARCore.':e.message);$('start').disabled=false;}
+  }catch(e){if(pending){try{await pending.end();}catch{}}cleanup();if(e.name==='NotSupportedError'&&mobileCameraAvailable()){nativeAvailable=false;return startSlam();}notice(e.name==='NotAllowedError'?'A câmera ou a sessão de AR não foi autorizada. Permita o acesso e tente novamente.':e.message);$('start').disabled=false;}
+}
+async function startSlam(){
+  // Request sensor access while this tap still carries user activation in Safari.
+  const permission=requestMotionPermission(),epoch=++startEpoch,abort=new AbortController();let cancelled=false,handle=null;
+  $('start').disabled=true;notice('');ended=false;$('xr-overlay').hidden=false;$('xr-title').textContent='Iniciar câmera';$('xr-instruction').textContent='Carregando o rastreamento. Autorize a câmera e o movimento quando solicitado.';$('xr-tracking').textContent='Preparando realidade aumentada…';$('calibration-controls').hidden=true;$('map-controls').hidden=true;$('view-controls').hidden=true;
+  session={provider:'slam',enabledFeatures:[],visibilityState:'visible',end:async()=>{cancelled=true;abort.abort();if(handle)await handle.end();else if(epoch===startEpoch)cleanup();}};
+  try{
+    await permission;if(cancelled)return;
+    const canvas=document.createElement('canvas');canvas.id='xr-canvas';canvas.width=Math.round(innerWidth*Math.min(devicePixelRatio,2));canvas.height=Math.round(innerHeight*Math.min(devicePixelRatio,2));document.body.prepend(canvas);
+    canvas.addEventListener('touchmove',event=>event.preventDefault(),{passive:false});
+    canvas.addEventListener('pointerup',event=>{if(!camera||!session||session.provider!=='slam')return;const r=canvas.getBoundingClientRect();raycaster.setFromCamera(new THREE.Vector2((event.clientX-r.left)/r.width*2-1,-(event.clientY-r.top)/r.height*2+1),camera);selectRay();});
+    handle=await runWorldTracking({THREE,canvas,signal:abort.signal,
+      onStart:(xr,active)=>{if(cancelled||epoch!==startEpoch){active.end();return;}session=active;scene=xr.scene;camera=xr.camera;renderer=xr.renderer;space=null;setupSpatialScene();resumeCalibration();clearTimeout(pollTimer);poll();},
+      onFrame:(time,frame)=>{if(!cancelled&&epoch===startEpoch&&room)frameLoop(time,frame);},
+      onInterrupted:()=>{if(room)invalidate('A câmera foi interrompida. Recalibre a etiqueta para continuar.');},
+      onEnd:()=>{cancelled=true;if(epoch===startEpoch)cleanup();},
+      onError:async exception=>{if(cancelled||epoch!==startEpoch)return;cancelled=true;await session?.end();cleanup();notice(exception.name==='NotAllowedError'?'A câmera ou o movimento não foi autorizado. Permita o acesso e tente novamente.':exception.message);},
+    });
+    if(cancelled)await handle.end();
+  }catch(e){cancelled=true;await handle?.end();if(epoch!==startEpoch)return;cleanup();if(e.name!=='AbortError')notice(e.name==='NotAllowedError'?'A câmera ou o movimento não foi autorizado. Permita o acesso e tente novamente.':e.message);}
 }
 function cleanup(){
   ended=true;clearTimeout(pollTimer);hitSource?.cancel();hitSource=null;anchor?.delete();anchor=null;referenceCandidate=null;session=null;
-  renderer?.setAnimationLoop(null);clearPanels();reticle?.geometry.dispose();reticle?.material.dispose();renderer?.dispose();renderer?.domElement.remove();renderer=null;room=null;scene=null;space=null;points=[];selected=null;gate.invalidate();$('xr-overlay').hidden=true;$('start').disabled=false;
+  renderer?.setAnimationLoop(null);clearPanels();reticle?.geometry.dispose();reticle?.material.dispose();renderer?.dispose();renderer?.domElement.remove();document.getElementById('xr-canvas')?.remove();renderer=null;room=null;scene=null;space=null;points=[];selected=null;gate.invalidate();$('xr-overlay').hidden=true;$('start').disabled=false;
 }
-$('start').onclick=start;$('end').onclick=()=>session?.end();$('capture-reference').onclick=captureReference;$('restart-reference').onclick=resumeCalibration;$('recalibrate').onclick=resumeCalibration;
+$('start').onclick=()=>nativeAvailable?startWebXR():startSlam();$('end').onclick=()=>session?.end();$('capture-reference').onclick=captureReference;$('restart-reference').onclick=resumeCalibration;$('recalibrate').onclick=resumeCalibration;
 $('add-equipment').onclick=addEquipment;$('save-map').onclick=saveMap;$('device').onchange=updateList;
 $('remove-equipment').onclick=()=>{draft=draft.filter(a=>a.deviceId!==$('device').value);updateList();redraw();};
 $('detail-tab').onchange=()=>{$('certificate').hidden=$('detail-tab').value!=='certificate'||!selected;redraw();};
@@ -179,7 +208,8 @@ try{
   environment=await api('/api/ar/environments/'+environmentId);draft=structuredClone(environment.anchors);$('environment-name').textContent=environment.name;$('environment-location').textContent=environment.unit+' · '+environment.sector;
   if(mapping){$('experience-title').textContent='Mapear ambiente';$('mode-step').textContent='Selecione cada equipamento do painel e posicione seu card na frente da superfície física.';devices=await api('/api/ar/devices');refreshOptions();}
   if(!mapping&&!environment.mappedAt)throw Error('Este ambiente ainda não foi mapeado. Peça ao responsável para cadastrar as posições pela câmera.');
-  const supported=isSecureContext&&!!navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar');
-  $('compatibility').textContent=supported?'O navegador informa suporte a AR espacial. Ao iniciar, serão verificados a câmera, as superfícies e os controles.':'AR espacial indisponível neste navegador. Use Chrome em um Android compatível com ARCore, por HTTPS. Safari no iPhone/iPad não é uma plataforma validada para esta POC.';
+  try{nativeAvailable=isSecureContext&&!!navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar');}catch{nativeAvailable=false;}
+  const supported=nativeAvailable||mobileCameraAvailable();
+  $('compatibility').textContent=nativeAvailable?'Pronto para iniciar pela câmera. Autorize o acesso quando solicitado.':supported?'Disponível para iniciar no iPhone e Android. Autorize a câmera e o movimento; o rastreamento será verificado no aparelho.':'Câmera para AR indisponível neste dispositivo. Abra o endereço HTTPS no celular, usando Safari no iPhone ou Chrome no Android.';
   $('start').disabled=!supported;
 }catch(e){$('compatibility').textContent='Não foi possível iniciar este ambiente.';notice(e.message);}

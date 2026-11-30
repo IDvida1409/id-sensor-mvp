@@ -32,6 +32,15 @@ function register({ addRoute, getDb, getDeviceById, getCard, ok, fail, html, req
   addRoute('GET', '/ar/ambiente/:id', async ({params,res}) => { spatial.read(getDb(),params.id); html(res,200,fs.readFileSync(path.join(root,'experience.html'),'utf8')); });
   // Serve the pinned Three.js package locally, loaded only by the AR experience.
   for (const file of ['three.module.js','three.core.js']) addRoute('GET','/ar/vendor/'+file,async({res})=>{res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'public, max-age=86400'});fs.createReadStream(path.resolve(__dirname,'../../node_modules/three/build',file)).pipe(res);});
+  // Serve official, unmodified engine artifacts and their notices from the installed, pinned package.
+  const engineRoot=path.resolve(__dirname,'../../node_modules/@8thwall/engine-binary/dist');
+  function engineFiles(directory,prefix='') { for(const entry of fs.readdirSync(directory,{withFileTypes:true})){
+    const name=prefix+entry.name,absolute=path.join(directory,entry.name);
+    if(entry.isDirectory()){engineFiles(absolute,name+'/');continue;}
+    const mime={'.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.glb':'model/gltf-binary','.wasm':'application/wasm','.tflite':'application/octet-stream'}[path.extname(name)]||'text/plain; charset=utf-8';
+    addRoute('GET','/ar/engine/'+name,async({res})=>{res.writeHead(200,{'Content-Type':mime,'Cache-Control':'public, max-age=86400','X-Content-Type-Options':'nosniff'});fs.createReadStream(absolute).pipe(res);});
+  }}
+  engineFiles(engineRoot);
   addRoute('GET','/api/ar/environments',async({req,res})=>{const all=spatial.list(getDb());if(master(req))return ok(res,all);const hash=owner(req,res,true),ids=new Set(getDb().prepare('SELECT environment_id FROM ar_environment_access WHERE owner_hash = ?').all(hash).map(row=>row.environment_id));ok(res,all.filter(env=>ids.has(env.id)));});
   addRoute('POST','/api/ar/environments',async({req,res,body})=>{const environment=spatial.create(getDb(),body),hash=owner(req,res,true);getDb().prepare('INSERT INTO ar_environment_access (environment_id, owner_hash) VALUES (?, ?)').run(environment.id,hash);ok(res,environment,201);});
   addRoute('PATCH','/api/ar/environments/:id',async({req,res,params,body})=>{if(!mayEdit(req,res,params.id))return;const current=spatial.read(getDb(),params.id);ok(res,spatial.save(getDb(),current,body,{...current,...spatial.metadata(body)}));});
