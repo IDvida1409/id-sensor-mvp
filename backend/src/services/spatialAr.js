@@ -6,6 +6,9 @@ function init(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS ar_environments (
     id TEXT PRIMARY KEY, revision INTEGER NOT NULL, document_json TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS ar_environment_access (
+    environment_id TEXT PRIMARY KEY, owner_hash TEXT NOT NULL
   )`);
   initialized.add(db);
 }

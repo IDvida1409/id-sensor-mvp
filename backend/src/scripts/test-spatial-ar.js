@@ -14,20 +14,22 @@ test('Tracking loss, emulated position, backgrounding and missing anchor require
 });
 const directory=path.resolve(__dirname,'../../../.tmp/ar-tests-'+Date.now());fs.mkdirSync(directory,{recursive:true});
 Object.assign(process.env,{DATABASE_URL:'',DATABASE_PATH:path.join(directory,'ar.db'),AUTO_SEED_DEMO_DATA:'false',MQTT_BRIDGE_ENABLED:'false',EXPO_PUSH_ENABLED:'false',EMAIL_ENABLED:'false'});
-test('Independent spatial module persists maps, secures writes, serves one QR, and uses panel readings',{timeout:90000},async()=>{
+test('Independent spatial module persists maps without login, serves one QR, and uses panel readings',{timeout:90000},async()=>{
   const {initDb,getDb}=require('../db/database');initDb();require('../db/seed').seedDatabase();
   const {app}=require('../app'),server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const base='http://127.0.0.1:'+server.address().port;let browser,token;
-  async function request(url,body,method='POST',authorized=true){const response=await fetch(base+url,{method:body?method:'GET',headers:{'Content-Type':'application/json',...(authorized&&token?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});return{status:response.status,body:await response.json()};}
+  const base='http://127.0.0.1:'+server.address().port;let browser,cookie='';
+  async function request(url,body,method='POST',useOwner=true){const response=await fetch(base+url,{method:body?method:'GET',headers:{'Content-Type':'application/json',...(cookie&&useOwner?{Cookie:cookie}:{})},...(body?{body:JSON.stringify(body)}:{})});if(useOwner&&response.headers.get('set-cookie'))cookie=response.headers.get('set-cookie').split(';')[0];return{status:response.status,body:await response.json()};}
   try{
-    assert.equal((await request('/api/ar/environments',{name:'Sala'},'POST',false)).status,403);
-    const login=await request('/api/auth/login',{username:'idvida.master',password:'idvida816'});token=login.body.data.token;assert(token);
+    assert.equal((await request('/api/ar/environments',{name:'Sala'},'POST',false)).status,400);
     const created=await request('/api/ar/environments',{name:'Farmácia de testes',unit:'Hospital de demonstração',sector:'Farmácia',description:'Teste automatizado, sem mapeamento físico.'});assert.equal(created.status,201);let env=created.body.data;
     const sensors=(await request('/api/ar/devices')).body.data;assert(sensors.length>=3);
     const anchors=sensors.slice(0,3).map((d,i)=>({id:'anchor-'+i,deviceId:d.id,position:[i*.8,1,-2],orientation:[0,0,0,1],displayOffset:[0,.15,.15]}));
     const payload={revision:env.revision,referenceId:env.reference.id,calibration:{method:env.reference.method,ab:.3,ac:.2,orthogonality:0,heightError:0},anchors};
     const endpoint='/api/ar/environments/'+env.id;
-    assert.equal((await request(endpoint+'/mapping',payload,'PUT',false)).status,403);
+    assert.equal((await request(endpoint+'/mapping',payload,'PUT',false)).status,403,'A different browser cannot overwrite another person’s map.');
+    assert.equal((await request(endpoint,{revision:env.revision,name:'Alterado',unit:'Unidade',sector:'Setor'},'PATCH',false)).status,403);
+    assert.equal((await request(endpoint,{},'DELETE',false)).status,403);
+    assert.deepEqual((await request('/api/ar/environments',null,'GET',false)).body.data,[]);
     assert.equal((await request(endpoint+'/mapping',{...payload,referenceId:'other'},'PUT')).status,400);
     assert.equal((await request(endpoint+'/mapping',{...payload,calibration:{...payload.calibration,ab:1}},'PUT')).status,400);
     assert.equal((await request(endpoint+'/mapping',{...payload,anchors:[...anchors,anchors[0]]},'PUT')).status,400);
@@ -47,8 +49,8 @@ test('Independent spatial module persists maps, secures writes, serves one QR, a
     const svgResponse=await fetch(base+endpoint+'/label.svg',{headers:publicHeaders}),svg=await svgResponse.text();assert(svg.includes('width="400mm"'));assert(svg.includes('height="260mm"'));assert(svg.includes('300 mm'));assert(svg.includes('200 mm'));assert(!svg.includes('<image'));
     for(const file of ['/ar','/ar/ar.css','/ar/admin.js','/ar/experience.js','/ar/spatial-math.js','/ar/vendor/three.module.js','/ar/vendor/three.core.js','/ar/ambiente/'+env.id])assert.equal((await fetch(base+file)).status,200,file);
     const playwright=require('playwright');browser=await playwright.chromium.launch({headless:true,executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});const context=await browser.newContext({viewport:{width:390,height:900},extraHTTPHeaders:publicHeaders});const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
-    await page.addInitScript(({token})=>localStorage.setItem('idsensor.panel.session.v2',JSON.stringify({token,role:'master'})),{token});
-    await page.goto(base+'/ar');await page.getByRole('heading',{name:'Farmácia de testes',exact:true}).waitFor();assert.equal(await page.locator('.environment').count(),1);
+    await context.addCookies([{name:'idvida_ar_owner',value:cookie.split('=')[1],domain:'127.0.0.1',path:'/api/ar',httpOnly:true,sameSite:'Strict',secure:false}]);
+    await page.goto(base+'/ar');await page.getByRole('heading',{name:'Farmácia de testes',exact:true}).waitFor();assert.equal(await page.locator('.environment').count(),1);assert.equal(await page.locator('#login-form').count(),0);assert.equal(await page.evaluate(()=>localStorage.getItem('idsensor.panel.session.v2')),null);
     await page.getByRole('button',{name:'Gerar QR Code'}).click();await page.locator('#label-image').evaluate(img=>img.decode());assert(await page.locator('#label-dialog').evaluate(d=>d.matches(':modal')));
     const output=path.resolve(__dirname,'../../../output/webar');fs.mkdirSync(output,{recursive:true});
     await page.screenshot({path:path.join(output,'etiqueta-ambiente.png'),fullPage:true});
@@ -74,7 +76,7 @@ test('Independent spatial module persists maps, secures writes, serves one QR, a
     assert.deepEqual(errors,[]);
     await page.setViewportSize({width:1280,height:900});await page.goto(base+'/ar');await page.getByRole('heading',{name:'Farmácia de testes',exact:true}).waitFor();await page.screenshot({path:path.join(output,'administracao-desktop.png'),fullPage:true});
     assert.equal((await request(endpoint,{revision:2,name:'Sala editada',unit:'Hospital',sector:'Farmácia',description:'Atualização'},'PATCH')).body.data.revision,3);
-    assert.equal((await request(endpoint,{},'DELETE',false)).status,403);assert.equal((await request(endpoint,{},'DELETE')).status,200);assert.equal((await request(endpoint)).status,404);
+    assert.equal((await request(endpoint,{},'DELETE')).status,200);assert.equal((await request(endpoint)).status,404);
     fs.writeFileSync(path.join(output,'testes.json'),JSON.stringify({automated:'passed',physicalValidation:'pending',equipmentFixtures:3,qr:'decoded',persistentMapping:true,independentSessionTransforms:true,worldTrackingOnHardware:'not tested',browserErrors:errors},null,2));
   }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
 });

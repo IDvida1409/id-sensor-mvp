@@ -4,7 +4,7 @@
 
 Implementação integrada ao painel de testes, em `/ar`. Ainda **não aprovada em ambiente físico**: testes de software não comprovam precisão, deriva, funcionamento da câmera real ou estabilidade em dois celulares. Não foram usados vídeos, câmeras falsas ou cenários 3D como substitutos da experiência entregue.
 
-O botão **Realidade Aumentada** no painel abre a administração. Apenas a conta master existente pode criar, editar, mapear ou excluir ambientes. A consulta pelo QR da sala é pública e somente de leitura. Cada ambiente criado começa sem posições: elas devem ser cadastradas com a câmera no local real.
+O botão **Realidade Aumentada** no painel abre a administração. O módulo abre diretamente, sem pedir usuário ou senha. Um identificador privado de navegador permite criar e gerenciar os próprios ambientes de teste, sem liberar edição ou exclusão dos ambientes de outras pessoas. Sessões master já existentes continuam aceitas. A consulta pelo QR da sala é pública e somente de leitura. Cada ambiente criado começa sem posições: elas devem ser cadastradas com a câmera no local real.
 
 ## Análise do projeto e decisão técnica
 
@@ -54,9 +54,9 @@ Mover a etiqueta ou o equipamento invalida o mapeamento físico. A POC não reco
 
 ## Operação e validação no local
 
-1. Abra `/ar` no painel, entre com a conta master e crie nome, unidade, setor e descrição do ambiente. O identificador é gerado automaticamente.
+1. No celular Android que será usado para mapear, abra `/ar` e crie nome, unidade, setor e descrição do ambiente. O identificador é gerado automaticamente.
 2. Clique em **Gerar QR Code**, imprima a etiqueta, meça A–B/A–C e fixe-a horizontalmente. O mesmo QR será usado para mapear e consultar. Não criar códigos nos equipamentos.
-3. No Android, entre na administração com a conta master do painel, escolha **Mapear ambiente**, clique em **Iniciar realidade aumentada** e autorize o acesso. Movimente lentamente a câmera para detectar superfícies. Boa iluminação, referências visuais e superfícies sem reflexo ajudam o runtime.
+3. No Android, abra a administração do módulo, escolha **Mapear ambiente**, clique em **Iniciar realidade aumentada** e autorize o acesso. Movimente lentamente a câmera para detectar superfícies. Boa iluminação, referências visuais e superfícies sem reflexo ajudam o runtime.
 4. Confirme A, B e C. Se a geometria não for aceita, confira a escala de impressão, a superfície horizontal e o ponto exato da mira; recomece a calibração. Não salve pontos aproximados escolhidos no ar.
 5. Aponte frontalmente para a posição física desejada em um equipamento. Selecione seu sensor do painel. O círculo deve estar sobre a superfície detectada. Ajuste a direção frontal em graus e os deslocamentos vertical e frontal do card. Clique em **Adicionar equipamento**. O plano virtual de prévia fica nessa posição 3D.
 6. Repita para pelo menos **três equipamentos físicos diferentes**, conferindo seus sensores. Um sensor só ocupa uma posição por ambiente. Para editar, selecione novamente o equipamento e use **Reposicionar equipamento**. Para excluir um vínculo, use **Remover selecionado**.
@@ -74,7 +74,7 @@ Preencher uma linha por execução, mantendo pendente até medir no local:
 
 | Critério | Resultado atual |
 | --- | --- |
-| Administração, persistência, controle de acesso e conflitos de revisão | Verificados automaticamente com banco temporário |
+| Administração sem login, persistência e conflitos de revisão | Verificados automaticamente com banco temporário |
 | Registro matemático em duas referências com translação e rotação diferentes | Verificado automaticamente com coordenadas de teste |
 | QR único legível, PNG e acesso ao ambiente | Verificados automaticamente |
 | Leituras de três sensores iguais à API do painel | Verificadas automaticamente com dados do painel de testes |
@@ -111,4 +111,4 @@ node --test backend/src/scripts/test-spatial-ar.js backend/src/scripts/test-qr-d
 
 Os testes usam bancos isolados em `.tmp` e não alteram o ambiente publicado. Evidências locais em `output/webar/`. O teste de navegador requer Playwright e Chrome presentes no ambiente de desenvolvimento; não são dependências do serviço publicado. A compatibilidade PostgreSQL usa SQL suportado pelo adaptador já existente; os testes automatizados executam SQLite. O armazenamento real em produção deve permanecer no banco persistente configurado, não em um arquivo efêmero do Render.
 
-As APIs novas ficam em `/api/ar/environments`, `/api/ar/devices` e subrotas de cada ambiente. Alterações exigem a autenticação master já existente. Nenhum endpoint de vídeo foi criado. Os dados dinâmicos são consultados em lote por ambiente a cada dez segundos, sem requisições sobrepostas; geometria e biblioteca são carregadas uma vez por abertura.
+As APIs novas ficam em `/api/ar/environments`, `/api/ar/devices` e subrotas de cada ambiente. O módulo dispensa formulário de login: a autorização de edição usa uma capacidade aleatória por navegador, em cookie HttpOnly/SameSite Strict/Secure no HTTPS, com validade de 30 dias. Apenas o criador pode alterar, mapear ou excluir seus ambientes; outro navegador recebe 403 nessas operações. Ambientes anteriores sem criador continuam protegidos pela sessão master já existente. Crie e mapeie no mesmo navegador; limpar cookies remove a capacidade de gerenciar os ambientes criados. A consulta pelo QR permanece pública e pode ser feita em outro aparelho. O acesso dos outros módulos do painel continua independente. Nenhum endpoint de vídeo foi criado. Os dados dinâmicos são consultados em lote por ambiente a cada dez segundos, sem requisições sobrepostas; geometria e biblioteca são carregadas uma vez por abertura.

@@ -7,9 +7,9 @@ let environment,devices=[],readings=new Map(),draft=[],session,renderer,scene,ca
 let panels=new Map(),lastPose=null,poseReady=false,stableSince=0,anchorPending=false,anchorAttempted=false,calibrationEpoch=0;
 const raycaster=new THREE.Raycaster(),tempMatrix=new THREE.Matrix4(),up=new THREE.Vector3(0,1,0);
 const COLORS={normal:'#219b65',atencao:'#c58a14',critico:'#c8413d',offline:'#778494',manutencao:'#778494'};
-function token(){try{return JSON.parse(localStorage.getItem('idsensor.panel.session.v2')||'null')?.token||'';}catch{return'';}}
+function sessionToken(){try{return JSON.parse(localStorage.getItem('idsensor.panel.session.v2')||'null')?.token||'';}catch{return'';}}
 async function api(url,body,method='PUT'){
-  const response=await fetch(url,{method:body?method:'GET',cache:'no-store',headers:{'Content-Type':'application/json',...(mapping&&token()?{Authorization:'Bearer '+token()}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const response=await fetch(url,{method:body?method:'GET',cache:'no-store',headers:{'Content-Type':'application/json',...(mapping&&sessionToken()?{Authorization:'Bearer '+sessionToken()}:{})},...(body?{body:JSON.stringify(body)}:{})});
   const result=await response.json();if(!response.ok)throw Error(result.message||'Falha na comunicação.');return result.data;
 }
 function error(text){$('xr-error').hidden=!text;$('xr-error').textContent=text;}
@@ -182,4 +182,4 @@ try{
   const supported=isSecureContext&&!!navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar');
   $('compatibility').textContent=supported?'O navegador informa suporte a AR espacial. Ao iniciar, serão verificados a câmera, as superfícies e os controles.':'AR espacial indisponível neste navegador. Use Chrome em um Android compatível com ARCore, por HTTPS. Safari no iPhone/iPad não é uma plataforma validada para esta POC.';
   $('start').disabled=!supported;
-}catch(e){$('compatibility').textContent='Não foi possível iniciar este ambiente.';notice(e.message+(mapping&&!token()?' Entre com a conta master em “Ambientes”.':''));}
+}catch(e){$('compatibility').textContent='Não foi possível iniciar este ambiente.';notice(e.message);}
