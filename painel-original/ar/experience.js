@@ -8,6 +8,14 @@ let environment,devices=[],readings=new Map(),draft=[],session,renderer,scene,ca
 let panels=new Map(),lastPose=null,poseReady=false,stableSince=0,anchorPending=false,anchorAttempted=false,calibrationEpoch=0,nativeAvailable=false,startEpoch=0;
 const raycaster=new THREE.Raycaster(),tempMatrix=new THREE.Matrix4(),up=new THREE.Vector3(0,1,0);
 const COLORS={normal:'#219b65',atencao:'#c58a14',critico:'#c8413d',offline:'#778494',manutencao:'#778494'};
+const trackingSession=crypto.randomUUID();let lastTrackingReport=0,reportPending=false;
+function reportTracking(frame,reliable){
+  if(reportPending||Date.now()-lastTrackingReport<10000)return;
+  const state=frame.trackingState||{},status=['NORMAL','LIMITED','UNAVAILABLE'].includes(state.status)?state.status:(reliable?'NORMAL':'NO_POSE'),reason=['INITIALIZING','UNSPECIFIED','UNDEFINED'].includes(state.reason)?state.reason:'MISSING_FIELDS';
+  lastTrackingReport=Date.now();reportPending=true;
+  // Only short-lived state flags are sent. No camera frames, audio, positions or device identifiers.
+  api('/api/ar/environments/'+environmentId+'/tracking-status',{session:trackingSession,provider:session.provider==='slam'?'slam':'webxr',status,reason,pose:!!reliable,motion:!!state.motionAvailable},'POST').catch(()=>{}).finally(()=>{reportPending=false;});
+}
 function sessionToken(){try{return JSON.parse(localStorage.getItem('idsensor.panel.session.v2')||'null')?.token||'';}catch{return'';}}
 async function api(url,body,method='PUT'){
   const response=await fetch(url,{method:body?method:'GET',cache:'no-store',headers:{'Content-Type':'application/json',...(mapping&&sessionToken()?{Authorization:'Bearer '+sessionToken()}:{})},...(body?{body:JSON.stringify(body)}:{})});
@@ -21,11 +29,11 @@ function clearPanels(){for(const item of panels.values()){item.mesh.geometry.dis
 function invalidate(reason){
   calibrationEpoch++;gate.invalidate(reason);lost=true;poseReady=false;room&&(room.visible=false);reticle&&(reticle.visible=false);points=[];reference=null;quality=null;stableHits=[];stableSince=0;latestHit=null;
   anchor?.delete();anchor=null;anchorOffset=null;referenceCandidate=null;anchorPending=false;anchorAttempted=false;
-  $('calibration-controls').hidden=false;$('map-controls').hidden=true;$('view-controls').hidden=true;$('recalibrate').hidden=true;
-  $('xr-title').textContent='Recalibrar ambiente';$('xr-instruction').textContent=reason;$('capture-reference').textContent='Confirmar ponto A';$('capture-reference').disabled=true;
+  $('tracking-preparation').hidden=false;$('calibration-controls').hidden=true;$('map-controls').hidden=true;$('view-controls').hidden=true;$('recalibrate').hidden=true;
+  $('xr-title').textContent='Reconhecer o espaço';$('xr-instruction').textContent=reason;$('capture-reference').textContent='Confirmar ponto A';$('capture-reference').disabled=true;
   if(selected){selected=null;$('detail-controls').hidden=true;}
 }
-function resumeCalibration(){invalidate('Aponte para o ponto A da etiqueta fixa da sala.');error('');}
+function resumeCalibration(){invalidate('Aponte para uma superfície com detalhes e movimente o celular suavemente para a frente e para trás.');error('');}
 function showMode(){
   $('calibration-controls').hidden=true;$('map-controls').hidden=!mapping;$('view-controls').hidden=mapping;$('recalibrate').hidden=false;
   $('xr-title').textContent=mapping?'Mapear equipamentos':'Consultar equipamentos';
@@ -130,9 +138,14 @@ async function saveMap(){
 function frameLoop(time,frame){
   if(!frame||!session||ended){if(room)room.visible=false;return;}
   const pose=frame.getViewerPose(space),wasCalibrated=gate.calibrated,reliable=!!pose&&!pose.emulatedPosition&&session.visibilityState==='visible';
+  reportTracking(frame,reliable);
   gate.update({hasPose:!!pose,emulated:!!pose?.emulatedPosition,visible:session.visibilityState==='visible'});
   poseReady=reliable;lastPose=pose;
-  if(!reliable){if(wasCalibrated||points.length)invalidate('Rastreamento perdido. Volte à etiqueta fixa e recalibre A, B e C.');room.visible=false;reticle.visible=false;$('xr-tracking').textContent='Sem posição espacial confiável.';$('capture-reference').disabled=true;$('add-equipment').disabled=true;if(session.provider!=='slam')renderer.render(scene,camera);return;}
+  if(!reliable){if(wasCalibrated||points.length||!$('calibration-controls').hidden)invalidate('O rastreamento foi interrompido. Reconheça o espaço novamente antes de alinhar a etiqueta.');room.visible=false;reticle.visible=false;
+    const state=frame.trackingState;$('xr-tracking').textContent=state?.reason==='INITIALIZING'?'Preparando a posição: aproxime e afaste o celular lentamente.':'Aguardando reconhecimento do espaço.';
+    $('tracking-detail').textContent=state?.motionAvailable===false&&state.elapsedSeconds>=8?'Ainda não recebemos dados de movimento do navegador. Confira a permissão de movimento no Safari.':state?.elapsedSeconds>=25?'O rastreador ainda não conseguiu iniciar. Tente uma superfície com mais detalhes ou use “Reiniciar reconhecimento”.':'';
+    $('retry-tracking').hidden=session.provider!=='slam';$('capture-reference').disabled=true;$('add-equipment').disabled=true;if(session.provider!=='slam')renderer.render(scene,camera);return;}
+  if(!gate.calibrated&&!$('tracking-preparation').hidden){$('tracking-preparation').hidden=true;$('calibration-controls').hidden=false;$('xr-title').textContent='Alinhar a etiqueta';$('xr-instruction').textContent='Posição reconhecida. Agora aponte para o centro do ponto A da etiqueta fixa da sala.';}
   if(anchor&&gate.calibrated){const anchorPose=frame.getPose(anchor.anchorSpace,space);if(!anchorPose||!frame.trackedAnchors?.has(anchor)){invalidate('A referência espacial foi perdida. Recalibre a etiqueta.');}else{
     const current=new THREE.Matrix4().fromArray(anchorPose.transform.matrix);if(!anchorOffset)anchorOffset=current.clone().invert().multiply(room.matrix);room.matrix.copy(current.multiply(anchorOffset));
   }}
@@ -197,6 +210,7 @@ function cleanup(){
   renderer?.setAnimationLoop(null);clearPanels();reticle?.geometry.dispose();reticle?.material.dispose();renderer?.dispose();renderer?.domElement.remove();document.getElementById('xr-canvas')?.remove();renderer=null;room=null;scene=null;space=null;points=[];selected=null;gate.invalidate();$('xr-overlay').hidden=true;$('start').disabled=false;
 }
 $('start').onclick=()=>nativeAvailable?startWebXR():startSlam();$('end').onclick=()=>session?.end();$('capture-reference').onclick=captureReference;$('restart-reference').onclick=resumeCalibration;$('recalibrate').onclick=resumeCalibration;
+$('retry-tracking').onclick=()=>{resumeCalibration();session?.recenter?.();};
 $('add-equipment').onclick=addEquipment;$('save-map').onclick=saveMap;$('device').onchange=updateList;
 $('remove-equipment').onclick=()=>{draft=draft.filter(a=>a.deviceId!==$('device').value);updateList();redraw();};
 $('detail-tab').onchange=()=>{$('certificate').hidden=$('detail-tab').value!=='certificate'||!selected;redraw();};

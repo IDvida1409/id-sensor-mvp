@@ -124,3 +124,13 @@ As APIs novas ficam em `/api/ar/environments`, `/api/ar/devices` e subrotas de c
 O adaptador `slam-runtime.js` normaliza somente poses e resultados reais do motor para o código comum de calibração e posicionamento. Não é uma implementação de WebXR falso. Uma pose ausente, não finita ou LIMITED nunca vira pose confiável. Não é inserido um piso com coordenadas arbitrárias como substituto de hit test. O motor 8th Wall estima um plano de chão dinâmico e pontos de características; não equivale à detecção de múltiplas superfícies do ARCore. A validação da etiqueta, de sua horizontalidade e escala métrica continua obrigatória. Superfícies lisas/reflexivas podem impedir o cadastro: use uma posição com referências visuais e confira deslocamentos antes de salvar.
 
 A aprovação física deve testar os três equipamentos em ambos os sistemas, recuperar o mesmo mapeamento em nova sessão e retirar a etiqueta do enquadramento. O estado atual é integração concluída com validação física pendente; não declarar precisão ou suporte universal a qualquer aparelho.
+
+## Correção da inicialização (30/11/2026)
+
+Foi reproduzida a falha de fluxo em que a câmera estava aberta com status real LIMITED / INITIALIZING, mas a interface já exigia confirmar A. A tela agora guia o reconhecimento antes de mostrar a calibração: mover o celular suavemente para a frente e para trás sobre uma superfície com detalhes. O ponto A só aparece depois de uma pose real confiável. A transição não transforma LIMITED em NORMAL e não libera leituras fictícias. Há opção de reiniciar o reconhecimento.
+
+O motor em escala absoluta precisa de movimento para estimar escala; referência oficial: https://8thwall.org/docs/engine/guides/coaching-overlays. A superfície, iluminação e reflexos também afetam o rastreamento: https://8thwall.org/docs/troubleshooting/world-tracking-issues.
+
+Para investigar falhas reais sem pedir vídeo, são mantidos temporariamente em memória, por até 10 minutos, apenas flags de estado (status, motivo, pose disponível e movimento disponível), identificador aleatório da sessão da página e ambiente. Não são enviados imagens, áudio, posições, identificadores de dispositivo ou características do aparelho. O diagnóstico de consulta exige sessão master; os registros não alteram nenhum mapeamento.
+
+`node --test backend/src/scripts/test-ar-startup.js` executa o motor oficial com câmera de teste estática: reproduz INITIALIZING, confere orientação visível, mantém A oculto e verifica encerramento da captura. Isso verifica o bloqueio e a interface, **não** comprova rastreamento espacial em iPhone físico. A falha real relatada pelo usuário continua pendente de validação; não marcar a POC como aprovada apenas após esta alteração de fluxo.

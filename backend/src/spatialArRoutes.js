@@ -12,6 +12,7 @@ function label(environment, url) {
 function register({ addRoute, getDb, getDeviceById, getCard, ok, fail, html, requestPublicBase, advance, verifyPanelSessionToken }) {
   const root = path.resolve(__dirname, '../../painel-original/ar');
   const card = id => { const row = getDeviceById(id); return row ? getCard(getDb(), row) : null; };
+  const trackingReports=new Map();
   // No account or password is required. Each browser receives a private management capability
   // for its own demo environments; public consultation never grants modification rights.
   function owner(req,res,create=false){
@@ -21,6 +22,15 @@ function register({ addRoute, getDb, getDeviceById, getCard, ok, fail, html, req
     return secret?crypto.createHash('sha256').update(secret).digest('hex'):null;
   }
   const master=req=>verifyPanelSessionToken?.(req)?.role==='master';
+  addRoute('POST','/api/ar/environments/:id/tracking-status',async({params,body,res})=>{
+    spatial.read(getDb(),params.id);
+    if(!/^[a-f0-9-]{36}$/.test(body.session||'')||!['slam','webxr'].includes(body.provider)||!['NORMAL','LIMITED','UNAVAILABLE','NO_POSE'].includes(body.status)||!['INITIALIZING','UNSPECIFIED','UNDEFINED','MISSING_FIELDS'].includes(body.reason)||typeof body.pose!=='boolean'||typeof body.motion!=='boolean')return fail(res,400,'Estado de rastreamento inválido.');
+    const now=Date.now();for(const [key,report]of trackingReports)if(now-report.received>600000)trackingReports.delete(key);
+    const key=params.id+':'+body.session,previous=trackingReports.get(key);
+    if(!previous||now-previous.received>=5000){if(trackingReports.size>=200)trackingReports.delete(trackingReports.keys().next().value);trackingReports.set(key,{environment:params.id,session:body.session,provider:body.provider,status:body.status,reason:body.reason,pose:body.pose,motion:body.motion,received:now});}
+    ok(res,{received:true});
+  });
+  addRoute('GET','/api/ar/tracking-status',async({req,res})=>{if(!master(req))return fail(res,403,'Acesso restrito.');ok(res,[...trackingReports.values()].filter(report=>Date.now()-report.received<600000));});
   function mayEdit(req,res,id){
     spatial.read(getDb(),id);
     if(master(req))return true;
