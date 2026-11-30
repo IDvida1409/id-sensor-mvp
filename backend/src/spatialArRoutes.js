@@ -42,6 +42,7 @@ function register({ addRoute, getDb, getDeviceById, getCard, ok, fail, html, req
   addRoute('GET', '/ar/ambiente/:id', async ({params,res}) => { spatial.read(getDb(),params.id); html(res,200,fs.readFileSync(path.join(root,'experience.html'),'utf8')); });
   // Serve the pinned Three.js package locally, loaded only by the AR experience.
   for (const file of ['three.module.js','three.core.js']) addRoute('GET','/ar/vendor/'+file,async({res})=>{res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'public, max-age=86400'});fs.createReadStream(path.resolve(__dirname,'../../node_modules/three/build',file)).pipe(res);});
+  addRoute('GET','/ar/vendor/jsQR.js',async({res})=>{res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'public, max-age=86400'});fs.createReadStream(path.resolve(__dirname,'../../node_modules/jsqr/dist/jsQR.js')).pipe(res);});
   // Serve official, unmodified engine artifacts and their notices from the installed, pinned package.
   const engineRoot=path.resolve(__dirname,'../../node_modules/@8thwall/engine-binary/dist');
   function engineFiles(directory,prefix='') { for(const entry of fs.readdirSync(directory,{withFileTypes:true})){
@@ -57,6 +58,9 @@ function register({ addRoute, getDb, getDeviceById, getCard, ok, fail, html, req
   addRoute('DELETE','/api/ar/environments/:id',async({req,res,params})=>{if(!mayEdit(req,res,params.id))return;getDb().prepare('DELETE FROM ar_environments WHERE id = ?').run(params.id);getDb().prepare('DELETE FROM ar_environment_access WHERE environment_id = ?').run(params.id);ok(res,{deleted:true});});
   addRoute('GET','/api/ar/devices',async({req,res})=>{ok(res,getDb().prepare('SELECT id FROM dispositivos ORDER BY nome ASC').all().map(row=>card(row.id)).filter(Boolean).map(c=>({id:c.backendId,name:c.name,sensorId:c.sensor?.mac||c.qrCode,sector:c.sector,unit:c.unitName})));});
   addRoute('PUT','/api/ar/environments/:id/mapping',async({req,res,params,body})=>{if(!mayEdit(req,res,params.id))return;ok(res,spatial.map(getDb(),params.id,body,card));});
+  addRoute('POST','/api/ar/environments/:id/automatic-reference',async({req,res,params,body})=>{if(!mayEdit(req,res,params.id))return;ok(res,spatial.upgrade(getDb(),params.id,body));});
+  addRoute('GET','/api/ar/environments/:id/target.json',async({params,req,res})=>{const environment=spatial.read(getDb(),params.id);if(environment.reference.method!=='image-target-v2')return fail(res,409,'Este ambiente ainda usa o mapeamento anterior.');ok(res,require('./services/arImageTarget').metadata(environment,requestPublicBase(req)));});
+  addRoute('GET','/api/ar/environments/:id/target.png',async({params,req,res})=>{const environment=spatial.read(getDb(),params.id),buffer=await require('./services/arImageTarget').png(environment,requestPublicBase(req));res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-store','Content-Length':buffer.length});res.end(buffer);});
   addRoute('GET','/api/ar/environments/:id',async({params,res})=>ok(res,spatial.read(getDb(),params.id)));
   addRoute('GET','/api/ar/environments/:id/readings',async({params,res})=>{
     const environment=spatial.read(getDb(),params.id);advance(getDb());
@@ -68,6 +72,6 @@ function register({ addRoute, getDb, getDeviceById, getCard, ok, fail, html, req
       return{anchorId:anchor.id,available:true,name:c.name,sensorId,temperature:c.temp,humidity:c.hum1,status:!c.online?'offline':c.stabilizing?'atencao':c.rawStatus,updatedAt:c.updated,model:c.sensor?.model||null,manufacturer:c.sensor?.manufacturer||null,calibration:{date:c.sensor?.calibrated_on||null,expires:c.sensor?.expires_on||null},range:{min:c.min,max:c.max},history:c.chart,certificateUrl:'/api/qr/'+encodeURIComponent(c.qrCode)+'/certificate',stabilizing:!!c.stabilizing,demonstration:true};
     })});
   });
-  addRoute('GET','/api/ar/environments/:id/label.svg',async({params,req,res})=>{const environment=spatial.read(getDb(),params.id),base=requestPublicBase(req),url=new URL(base);if(url.protocol!=='https:'||['127.0.0.1','localhost','[::1]'].includes(url.hostname))return fail(res,400,'Gere a etiqueta no endereço público HTTPS do painel. Um QR com 127.0.0.1 ou localhost não abre no celular.');res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store'});res.end(label(environment,base+'/ar/ambiente/'+environment.id));});
+  addRoute('GET','/api/ar/environments/:id/label.svg',async({params,req,res})=>{const environment=spatial.read(getDb(),params.id),base=requestPublicBase(req),url=new URL(base);if(url.protocol!=='https:'||['127.0.0.1','localhost','[::1]'].includes(url.hostname))return fail(res,400,'Gere a etiqueta no endereço público HTTPS do painel. Um QR com 127.0.0.1 ou localhost não abre no celular.');res.writeHead(200,{'Content-Type':'image/svg+xml','Cache-Control':'no-store'});res.end(environment.reference.method==='image-target-v2'?require('./services/arImageTarget').label(environment,base):label(environment,base+'/ar/ambiente/'+environment.id));});
 }
 module.exports={register,label};
